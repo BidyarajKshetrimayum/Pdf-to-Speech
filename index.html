@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    
+    <link rel="manifest" href="manifest.json">
+    
+    <meta name="theme-color" content="#000000">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+
+    <title>ProReader - Native Voice App</title>
+    
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+
+    <style>
+        /* --- GLOBAL RESET & VARIABLES --- */
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+
+        :root {
+            --primary: #4CAF50;
+            --text: #eeeeee;
+            --text-light: #888888;
+            --background: #000000;
+            --card: #121212;
+            --border: #333333;
+            --highlight-bg: rgba(76, 175, 80, 0.4);
+            --highlight-text: #ffffff;
+        }
+
+        body {
+            background-color: var(--background);
+            color: var(--text);
+            padding-bottom: 120px; /* Space for audio player */
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden; 
+            -webkit-tap-highlight-color: transparent; /* Remove blue tap box on Android */
+            user-select: none; /* Feels more like an app, less like a website */
+        }
+
+        /* --- HEADER --- */
+        .header {
+            background-color: var(--card);
+            border-bottom: 1px solid var(--border);
+            padding: 16px 20px;
+            padding-top: env(safe-area-inset-top, 16px); /* Fix for notch phones */
+            display: flex; justify-content: space-between; align-items: center;
+            flex-shrink: 0;
+        }
+        .header-title { font-size: 1.4rem; font-weight: 700; color: var(--primary); }
+        .header-icons { display: flex; gap: 25px; font-size: 1.3rem; color: var(--text-light); }
+        .header-icons i:hover { color: var(--primary); cursor: pointer; }
+
+        /* --- LOCK SCREEN (Fake Sleep) --- */
+        #lock-screen {
+            position: fixed; inset: 0; background: #000; z-index: 9999;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+        }
+        #lock-screen.hidden { display: none; }
+
+        /* --- MAIN SCROLL AREA --- */
+        .app-container { 
+            max-width: 800px; margin: 0 auto; padding: 0 15px; width: 100%; 
+            flex: 1; overflow-y: auto; position: relative;
+            scroll-behavior: smooth;
+        }
+
+        /* --- CONTROLS --- */
+        .selector-container {
+            background-color: var(--card); margin: 15px 0; padding: 10px 15px;
+            border-radius: 12px; border: 1px solid var(--border);
+            display: flex; justify-content: space-between; align-items: center;
+        }
+        .nav-btns { display: flex; gap: 8px; }
+        .nav-btn {
+            background: #000; border: 1px solid var(--border); color: #fff;
+            width: 35px; height: 35px; border-radius: 50%; cursor: pointer;
+            display: flex; align-items: center; justify-content: center;
+        }
+
+        /* --- TEXT AREA --- */
+        .bible-container {
+            background-color: var(--card); border-radius: 12px; border: 1px solid var(--border);
+            padding: 25px; margin-bottom: 20px; min-height: 50vh;
+        }
+        .chapter-title { text-align: center; color: var(--primary); margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+        
+        #pdf-render-area { font-size: 1.25rem; line-height: 1.8; color: #ccc; text-align: left; user-select: text; }
+        
+        /* Highlight Logic */
+        .sentence-span {
+            transition: background-color 0.2s ease, color 0.2s ease;
+            padding: 2px 0;
+            border-radius: 4px;
+        }
+        .active-highlight {
+            background-color: var(--highlight-bg);
+            color: var(--highlight-text);
+            box-shadow: 0 0 10px rgba(76, 175, 80, 0.2);
+        }
+
+        /* --- AUDIO PLAYER --- */
+        .audio-player {
+            background-color: var(--card); border-top: 1px solid var(--border);
+            position: fixed; bottom: 0; left: 0; right: 0;
+            padding: 15px 20px; z-index: 100;
+            padding-bottom: env(safe-area-inset-bottom, 15px); /* Fix for gesture bar */
+        }
+        .audio-controls { display: flex; align-items: center; gap: 15px; max-width: 800px; margin: 0 auto; }
+        .play-btn {
+            background: var(--primary); border: none; border-radius: 50%; width: 50px; height: 50px;
+            font-size: 1.2rem; cursor: pointer; flex-shrink: 0; color: #fff;
+            display: flex; align-items: center; justify-content: center;
+        }
+        .audio-details { flex: 1; }
+        .audio-title { font-weight: 600; font-size: 0.95rem; }
+        .audio-subtitle { color: var(--text-light); font-size: 0.8rem; }
+
+        /* --- LOADER --- */
+        .loading-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.95); z-index: 2000; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        .hidden { display: none !important; }
+
+        /* --- SETTINGS / VOICE MODAL --- */
+        .voice-item {
+            padding: 15px;
+            border-bottom: 1px solid #333;
+            cursor: pointer;
+            font-size: 1rem;
+            color: #ccc;
+        }
+        .voice-item:hover { background-color: #222; }
+        .voice-item.selected {
+            background-color: rgba(76, 175, 80, 0.2);
+            color: #fff;
+            border-left: 4px solid var(--primary);
+        }
+
+    </style>
+</head>
+<body>
+
+    <div id="lock-screen" class="hidden">
+        <i class="fas fa-moon" style="font-size: 3rem; margin-bottom: 20px; opacity: 0.3;"></i>
+        <p style="opacity: 0.5;">Double tap to unlock</p>
+        <p style="font-size: 0.8rem; opacity: 0.3; margin-top: 10px;">Audio will keep playing</p>
+    </div>
+
+    <div id="loader" class="loading-overlay hidden">
+        <div style="text-align: center;">
+            <i class="fas fa-circle-notch fa-spin" style="font-size: 3rem; color: var(--primary);"></i>
+            <div id="loading-percent" style="margin-top: 20px; font-size: 1.5rem; font-weight: bold;">0%</div>
+            <div id="loading-message" style="color: #888;">Loading...</div>
+        </div>
+    </div>
+
+    <div id="voice-modal" class="loading-overlay hidden" style="background: rgba(0,0,0,0.9);">
+        <div style="background: var(--card); width: 90%; max-width: 400px; max-height: 70vh; border-radius: 12px; border: 1px solid var(--border); display: flex; flex-direction: column;">
+            <div style="padding: 15px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-weight: bold; color: var(--primary);"><i class="fas fa-robot"></i> Select Voice</span>
+                <i class="fas fa-times" id="btn-close-voice" style="cursor: pointer; padding: 5px; font-size: 1.2rem;"></i>
+            </div>
+            <div id="voice-list" style="overflow-y: auto; padding: 0;">
+                <div style="padding: 20px; text-align: center; color: #666;">Loading voices...</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="header">
+        <div class="header-title">ProReader</div>
+        <div class="header-icons">
+            <i class="fas fa-folder-open" id="btn-open"></i>
+            <i class="fas fa-moon" id="btn-lock"></i>
+        </div>
+    </div>
+
+    <div class="app-container" id="scroll-container">
+        <div class="selector-container">
+            <div class="file-info"><i class="fas fa-file-pdf"></i> <span id="file-name">No File</span></div>
+            <div class="nav-btns">
+                <button class="nav-btn" id="btn-prev"><i class="fas fa-chevron-left"></i></button>
+                <button class="nav-btn" id="btn-next"><i class="fas fa-chevron-right"></i></button>
+            </div>
+        </div>
+
+        <div class="bible-container">
+            <h2 class="chapter-title" id="page-title">Start</h2>
+            <div id="pdf-render-area">
+                <div style="text-align: center; padding: 40px; opacity: 0.5;">
+                    <i class="fas fa-book-reader" style="font-size: 3rem; margin-bottom: 20px;"></i>
+                    <p>Load a PDF to begin.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="audio-player">
+        <div class="audio-controls">
+            <button class="play-btn" id="btn-play"><i class="fas fa-play" id="icon-play"></i></button>
+            <div class="audio-details">
+                <div class="audio-title" id="audio-status">Ready</div>
+                <div class="audio-subtitle" id="audio-hint">Page 1</div>
+            </div>
+            
+            <i class="fas fa-cog" id="btn-settings" style="margin-right: 15px; color: var(--text-light); cursor: pointer; font-size: 1.2rem;"></i>
+            
+            <div id="btn-speed" style="color: var(--primary); font-weight: bold; cursor: pointer; min-width: 35px;">1.0x</div>
+        </div>
+    </div>
+
+    <input type="file" id="file-upload" accept="application/pdf" hidden>
+
+    <script>
+        // Set PDF Worker
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        // --- APP STATE ---
+        const app = {
+            pdf: null,
+            currentPage: 1,
+            totalPages: 0,
+            textChunks: [],
+            currentChunk: 0,
+            isPlaying: false,
+            isPaused: false,
+            speed: 1.0,
+            voices: [],
+            selectedVoice: null,
+            wakeLock: null
+        };
+
+        const synth = window.speechSynthesis;
+        let utterance = null;
+
+        // --- DOM ELEMENTS ---
+        const dom = {
+            btnOpen: document.getElementById('btn-open'),
+            btnLock: document.getElementById('btn-lock'),
+            lockScreen: document.getElementById('lock-screen'),
+            fileUpload: document.getElementById('file-upload'),
+            btnPrev: document.getElementById('btn-prev'),
+            btnNext: document.getElementById('btn-next'),
+            btnPlay: document.getElementById('btn-play'),
+            btnSpeed: document.getElementById('btn-speed'),
+            iconPlay: document.getElementById('icon-play'),
+            renderArea: document.getElementById('pdf-render-area'),
+            loader: document.getElementById('loader'),
+            loadPercent: document.getElementById('loading-percent'),
+            loadMsg: document.getElementById('loading-message'),
+            fileName: document.getElementById('file-name'),
+            pageTitle: document.getElementById('page-title'),
+            audioStatus: document.getElementById('audio-status'),
+            audioHint: document.getElementById('audio-hint'),
+            btnSettings: document.getElementById('btn-settings'),
+            voiceModal: document.getElementById('voice-modal'),
+            btnCloseVoice: document.getElementById('btn-close-voice'),
+            voiceList: document.getElementById('voice-list')
+        };
+
+        // --- EVENT LISTENERS ---
+        dom.btnOpen.onclick = () => dom.fileUpload.click();
+        dom.fileUpload.onchange = (e) => { if (e.target.files[0]) loadPDF(e.target.files[0]); };
+        
+        dom.btnPrev.onclick = () => changePage(-1);
+        dom.btnNext.onclick = () => changePage(1);
+        
+        dom.btnPlay.onclick = toggleRead;
+        
+        dom.btnSpeed.onclick = () => {
+            const speeds = [1.0, 1.25, 1.5, 2.0, 0.75];
+            let idx = speeds.indexOf(app.speed);
+            app.speed = speeds[(idx + 1) % speeds.length];
+            dom.btnSpeed.innerText = app.speed + "x";
+            if (app.isPlaying && !app.isPaused) {
+                synth.cancel();
+                speak(app.currentChunk);
+            }
+        };
+
+        // --- SETTINGS / VOICE LISTENERS ---
+        dom.btnSettings.onclick = () => {
+            loadVoices(); // Refresh list
+            dom.voiceModal.classList.remove('hidden');
+        };
+        dom.btnCloseVoice.onclick = () => dom.voiceModal.classList.add('hidden');
+
+        // --- LOCK SCREEN LOGIC (WAKE LOCK) ---
+        dom.btnLock.onclick = async () => { 
+            dom.lockScreen.classList.remove('hidden');
+            // Request Wake Lock to keep phone awake
+            if ('wakeLock' in navigator) {
+                try {
+                    app.wakeLock = await navigator.wakeLock.request('screen');
+                    console.log("Wake Lock active");
+                } catch (err) {
+                    console.error("Wake Lock failed:", err);
+                }
+            }
+        };
+
+        let lastTap = 0;
+        dom.lockScreen.addEventListener('click', (e) => {
+            const cur = new Date().getTime();
+            if (cur - lastTap < 500) { 
+                dom.lockScreen.classList.add('hidden'); 
+                // Release Wake Lock
+                if (app.wakeLock) {
+                    app.wakeLock.release().then(() => { app.wakeLock = null; });
+                }
+            }
+            lastTap = cur;
+        });
+
+        // --- PDF LOADER ---
+        async function loadPDF(file) {
+            dom.loader.classList.remove('hidden');
+            dom.loadPercent.innerText = "0%";
+            stopReading();
+            try {
+                const buffer = await file.arrayBuffer();
+                dom.loadPercent.innerText = "Processing...";
+                app.pdf = await pdfjsLib.getDocument(buffer).promise;
+                app.totalPages = app.pdf.numPages;
+                app.currentPage = 1;
+                dom.fileName.innerText = file.name;
+                await renderPage(1);
+            } catch (err) {
+                alert("Error: " + err.message);
+            } finally {
+                dom.loader.classList.add('hidden');
+            }
+        }
+
+        // --- SMART RENDER ENGINE ---
+        async function renderPage(num, autoPlay = false) {
+            if (!autoPlay) {
+                dom.loader.classList.remove('hidden');
+                dom.loadMsg.innerText = "Comparing Pages...";
+                stopReading();
+            }
+
+            try {
+                // Fetch Current Page
+                const page = await app.pdf.getPage(num);
+                const viewport = page.getViewport({ scale: 1 });
+                const content = await page.getTextContent();
+                const height = viewport.height;
+
+                // Fetch Neighbor (for comparison)
+                let neighborItems = [];
+                let neighborHeight = height;
+                if (num < app.totalPages) {
+                    const nextPage = await app.pdf.getPage(num + 1);
+                    const nextContent = await nextPage.getTextContent();
+                    const nextViewport = nextPage.getViewport({ scale:1 });
+                    neighborItems = nextContent.items;
+                    neighborHeight = nextViewport.height;
+                } else if (num > 1) {
+                    const prevPage = await app.pdf.getPage(num - 1);
+                    const prevContent = await prevPage.getTextContent();
+                    const prevViewport = prevPage.getViewport({ scale:1 });
+                    neighborItems = prevContent.items;
+                    neighborHeight = prevViewport.height;
+                }
+
+                // Build "Ignore List" from neighbor header/footer
+                const nTopStrings = new Set();
+                const nBotStrings = new Set();
+                neighborItems.forEach(item => {
+                    const y = item.transform[5];
+                    const str = item.str.trim();
+                    if(str.length < 3) return;
+                    if (y > neighborHeight * 0.85) nTopStrings.add(str);
+                    if (y < neighborHeight * 0.15) nBotStrings.add(str);
+                });
+
+                // Filter Current Page
+                const killTop = height * 0.95;
+                const killBottom = height * 0.05;
+                const suspTop = height * 0.85; 
+                const suspBottom = height * 0.15;
+
+                let text = "";
+                let lastY = -1;
+
+                content.items.forEach(item => {
+                    const y = item.transform[5];
+                    const str = item.str.trim();
+                    if (!str) return;
+
+                    // Absolute Edge Kill
+                    if (y > killTop || y < killBottom) return;
+
+                    // Repetition Check
+                    if (y > suspTop && nTopStrings.has(str)) return;
+                    if (y < suspBottom && nBotStrings.has(str)) return;
+
+                    // Fallback Regex for Page Numbers
+                    if ((y > suspTop || y < suspBottom) && str.length < 50) {
+                        if (/^(page\s?)?\d+(\s?of\s?\d+)?$/i.test(str)) return;
+                        if (y < suspBottom && !/[a-z]/.test(str)) return;
+                    }
+
+                    if (lastY !== y && lastY !== -1) text += "\n";
+                    text += item.str + " "; 
+                    lastY = y;
+                });
+
+                if (!text.trim()) text = "End of content.";
+                text = text.replace(/(\w)-\n(\w)/g, '$1$2'); 
+
+                // Chunking
+                let rawChunks = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
+                app.textChunks = rawChunks.filter(c => c.trim().length > 0); 
+                app.currentChunk = 0;
+
+                // Render HTML
+                let htmlContent = app.textChunks.map((chunk, index) => {
+                    let visualText = chunk.replace(/\n/g, '<br>');
+                    return `<span id="chunk-${index}" class="sentence-span">${visualText}</span>`;
+                }).join(" ");
+
+                dom.renderArea.innerHTML = htmlContent;
+                dom.pageTitle.innerText = `Page ${num} / ${app.totalPages}`;
+                dom.audioHint.innerText = `Page ${num}`;
+
+                if (autoPlay) startReading();
+                else dom.audioStatus.innerText = "Ready";
+
+            } catch (err) {
+                console.error(err);
+            } finally {
+                dom.loader.classList.add('hidden');
+            }
+        }
+
+        function changePage(delta) {
+            if (!app.pdf) return;
+            const next = app.currentPage + delta;
+            if (next > 0 && next <= app.totalPages) {
+                app.currentPage = next;
+                renderPage(next);
+            }
+        }
+
+        // --- AUDIO ENGINE ---
+
+        // 1. Fetch Voices from Phone
+        function loadVoices() {
+            let voices = synth.getVoices();
+            if(voices.length === 0) return;
+
+            // Sort: English first
+            voices.sort((a, b) => {
+                const aEng = a.lang.includes('en');
+                const bEng = b.lang.includes('en');
+                if (aEng && !bEng) return -1;
+                if (!aEng && bEng) return 1;
+                return a.name.localeCompare(b.name);
+            });
+
+            app.voices = voices;
+            renderVoiceList();
+            
+            // Default selection logic
+            if (!app.selectedVoice) {
+                // Try to find a "Google" or "English" voice
+                app.selectedVoice = voices.find(v => v.lang.includes('en') && v.default) || voices[0];
+            }
+        }
+
+        // 2. Render Voice List into Modal
+        function renderVoiceList() {
+            dom.voiceList.innerHTML = "";
+            app.voices.forEach((voice) => {
+                const div = document.createElement('div');
+                div.className = "voice-item";
+                if(app.selectedVoice && app.selectedVoice.name === voice.name) {
+                    div.classList.add("selected");
+                }
+                
+                // Friendly Name
+                let label = voice.name.replace(/Google\s/,"").replace(/Microsoft\s/,"Android ");
+                div.innerText = `${label} (${voice.lang})`;
+                
+                div.onclick = () => {
+                    app.selectedVoice = voice;
+                    renderVoiceList();
+                    dom.voiceModal.classList.add('hidden');
+                    // Restart if playing
+                    if(app.isPlaying) {
+                        synth.cancel();
+                        speak(app.currentChunk);
+                    }
+                };
+                dom.voiceList.appendChild(div);
+            });
+        }
+
+        // Handle async voice loading on Android/iOS
+        if (speechSynthesis.onvoiceschanged !== undefined) {
+            speechSynthesis.onvoiceschanged = loadVoices;
+        }
+        loadVoices();
+
+        function toggleRead() {
+            if (!app.pdf) return;
+            if (app.isPlaying) app.isPaused ? resumeReading() : pauseReading();
+            else startReading();
+        }
+
+        function startReading() {
+            if (!app.textChunks.length) return;
+            app.isPlaying = true;
+            app.isPaused = false;
+            updatePlayButton(true);
+            speak(app.currentChunk);
+        }
+
+        function speak(index) {
+            if (index >= app.textChunks.length) {
+                if (app.currentPage < app.totalPages) {
+                    app.currentPage++;
+                    renderPage(app.currentPage, true);
+                } else {
+                    stopReading();
+                    dom.audioStatus.innerText = "Finished";
+                }
+                return;
+            }
+
+            app.currentChunk = index;
+            dom.audioStatus.innerText = "Reading...";
+            
+            // Highlight Logic
+            document.querySelectorAll('.active-highlight').forEach(el => el.classList.remove('active-highlight'));
+            const activeSpan = document.getElementById(`chunk-${index}`);
+            if (activeSpan) {
+                activeSpan.classList.add('active-highlight');
+                activeSpan.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+
+            utterance = new SpeechSynthesisUtterance(app.textChunks[index]);
+            
+            // --- CRITICAL: USE SELECTED VOICE ---
+            if (app.selectedVoice) {
+                utterance.voice = app.selectedVoice;
+            }
+            
+            utterance.rate = app.speed;
+            utterance.onend = () => { if (app.isPlaying && !app.isPaused) speak(index + 1); };
+            utterance.onerror = (e) => console.error("Audio error", e);
+            synth.speak(utterance);
+        }
+
+        function pauseReading() {
+            app.isPaused = true;
+            synth.cancel();
+            updatePlayButton(false);
+            dom.audioStatus.innerText = "Paused";
+        }
+
+        function resumeReading() {
+            app.isPaused = false;
+            updatePlayButton(true);
+            speak(app.currentChunk);
+        }
+
+        function stopReading() {
+            app.isPlaying = false;
+            app.isPaused = false;
+            synth.cancel();
+            updatePlayButton(false);
+            dom.audioStatus.innerText = "Stopped";
+            document.querySelectorAll('.active-highlight').forEach(el => el.classList.remove('active-highlight'));
+        }
+
+        function updatePlayButton(active) {
+            dom.iconPlay.className = active ? "fas fa-pause" : "fas fa-play";
+            dom.btnPlay.style.backgroundColor = active ? "#fff" : "var(--primary)";
+            dom.btnPlay.style.color = active ? "#000" : "#fff";
+        }
+    </script>
+</body>
+</html>
